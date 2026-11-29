@@ -33,6 +33,12 @@ let gateAction: (() => void) | null = null
 let flashText = ''
 let flashUntil = 0
 let holdTimer = 0
+let holdPointer: number | null = null
+let holdStartedAt = 0
+
+/** Long-press length for the parent gate. Releasing after HOLD_FORGIVE still counts. */
+const HOLD_MS = 900
+const HOLD_FORGIVE = 0.7
 
 const nowMs = () => Date.now()
 
@@ -695,28 +701,60 @@ app.addEventListener('change', (e) => {
   persist()
 })
 
+const ringEl = () => document.getElementById('ring')
+
+function fireHold(): void {
+  window.clearTimeout(holdTimer)
+  holdTimer = 0
+  holdPointer = null
+  ringEl()?.classList.remove('holding')
+  openGate(() => {
+    view = 'dash'
+    render()
+  })
+}
+
 app.addEventListener('pointerdown', (e) => {
   const ring = (e.target as HTMLElement).closest('#ring')
   if (!ring || view !== 'kid') return
+  // Keep the press alive: no scroll hijack, no text-selection callout on iOS.
+  e.preventDefault()
   window.clearTimeout(holdTimer)
+  holdPointer = e.pointerId
+  holdStartedAt = nowMs()
+  ring.classList.add('holding')
+  try {
+    ;(ring as HTMLElement).setPointerCapture(e.pointerId)
+  } catch {
+    /* synthetic events have no capture */
+  }
   holdTimer = window.setTimeout(() => {
     holdTimer = 0
-    openGate(() => {
-      view = 'dash'
-      render()
-    })
-  }, 900)
+    fireHold()
+  }, HOLD_MS)
 })
 
-const cancelHold = () => {
-  if (holdTimer) {
-    window.clearTimeout(holdTimer)
-    holdTimer = 0
-  }
+/** Cancels only on a real release or a system gesture — never because the finger drifted
+ *  off the ring, left the element, or reached the screen edge. */
+function cancelHold(e?: PointerEvent): void {
+  if (e && holdPointer !== null && e.pointerId !== holdPointer) return
+  window.clearTimeout(holdTimer)
+  holdTimer = 0
+  holdPointer = null
+  ringEl()?.classList.remove('holding')
 }
-app.addEventListener('pointerup', cancelHold)
+
+app.addEventListener('pointerup', (e) => {
+  if (holdPointer === null || e.pointerId !== holdPointer) return
+  // A release in the last third of the hold counts: fingers slide off the glass.
+  if (holdTimer && nowMs() - holdStartedAt >= HOLD_MS * HOLD_FORGIVE) {
+    fireHold()
+    return
+  }
+  cancelHold(e)
+})
+
 app.addEventListener('pointercancel', cancelHold)
-app.addEventListener('pointerleave', cancelHold)
 app.addEventListener('contextmenu', (e) => e.preventDefault())
 
 // ---------------------------------------------------------------- boot

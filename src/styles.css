@@ -26,6 +26,7 @@ body {
   overscroll-behavior: none;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
 }
 
 #app {
@@ -62,6 +63,16 @@ button {
   width: min(72vmin, 520px);
   aspect-ratio: 1;
   touch-action: none;
+  -webkit-touch-callout: none;
+  transition: transform 0.12s ease;
+}
+
+.face.holding {
+  transform: scale(0.975);
+}
+
+.face.holding .ring {
+  filter: brightness(1.25);
 }
 
 .ring {
