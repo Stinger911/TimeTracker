@@ -39,6 +39,13 @@ export function fmtClock(ts: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
+/** Session lengths under a minute are shown in seconds, not as "0 min". */
+export function fmtSessionLen(sec: number): string {
+  const s = Math.max(0, Math.round(sec))
+  if (s < 60) return t('dash.sec', { n: s })
+  return t('dash.min', { n: Math.round(s / 60) })
+}
+
 export function fmtMinutes(sec: number): string {
   const m = Math.round(Math.max(0, sec) / 60)
   return t('dash.min', { n: m })

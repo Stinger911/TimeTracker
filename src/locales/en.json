@@ -36,6 +36,7 @@
   "dash.import": "Import",
   "dash.lock": "Done",
   "dash.min": "{n} min",
+  "dash.sec": "{n} s",
   "dash.source.manual": "tapped",
   "dash.source.grace": "bonus",
 

@@ -10,7 +10,7 @@ import {
 } from './domain'
 import { load, save, verifyPin, setPin, toExport, fromExport } from './store'
 import type { DB } from './store'
-import { t, fmtRemaining, fmtClock, fmtMinutes } from './i18n'
+import { t, fmtRemaining, fmtClock, fmtMinutes, fmtSessionLen } from './i18n'
 
 const app = document.getElementById('app')!
 const DAY = 86_400_000
@@ -227,10 +227,10 @@ function renderDash(): string {
     ? todays
         .map((x) => {
           const end = x.end ?? now
-          const mins = Math.max(0, Math.round((end - x.start) / 60000))
+          const len = fmtSessionLen((end - x.start) / 1000)
           return `<div class="session"><b>${fmtClock(x.start)}\u2013${
             x.end ? fmtClock(x.end) : t('kid.running')
-          }</b><span>${t('dash.min', { n: mins })} \u00b7 ${t(
+          }</b><span>${len} \u00b7 ${t(
             x.source === 'grace' ? 'dash.source.grace' : 'dash.source.manual',
           )}</span></div>`
         })
