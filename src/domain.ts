@@ -20,6 +20,7 @@ export type Settings = {
   graceMinutes: number
   graceEnabled: boolean
   freePassDay: string | null // "YYYY-MM-DD"
+  defaultCapMinutes: number // 0 = no per-session cap
 }
 
 export type GraceGrant = { day: string; periodId: string } | null
@@ -29,6 +30,8 @@ export type Session = {
   start: number
   end: number | null
   source: 'manual' | 'grace'
+  /** Optional shorter length for this session, chosen by the parent at hand-over. */
+  capMinutes?: number | null
 }
 
 export type Span = { period: Period; start: number; end: number }
@@ -50,6 +53,8 @@ export type State = {
   graceAvailable: boolean
   graceUsedToday: boolean
   freePass: boolean
+  /** The cap of the running session, if it has one. */
+  capMinutes: number | null
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -58,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   graceMinutes: 5,
   graceEnabled: true,
   freePassDay: null,
+  defaultCapMinutes: 0,
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
@@ -190,6 +196,11 @@ export function computeState(
   const active = spanAt(spans, now)
   const graceUsedToday = !!grace && grace.day === key
 
+  // A session may carry a shorter cap than the window's budget.
+  const capLeft = running?.capMinutes
+    ? Math.max(0, running.capMinutes * 60 - (now - running.start) / 1000)
+    : Number.POSITIVE_INFINITY
+
   if (freePass) {
     const budgetSec = budgetForDay(ds, s)
     return {
@@ -199,7 +210,7 @@ export function computeState(
       spanEnd: active?.end ?? 0,
       budgetSec,
       usedSec: 0,
-      remainingSec: budgetSec,
+      remainingSec: Math.max(0, Math.min(budgetSec, capLeft)),
       windowOpen: true,
       nextOpen: null,
       nextBudgetSec: 0,
@@ -207,6 +218,7 @@ export function computeState(
       graceAvailable: false,
       graceUsedToday,
       freePass: true,
+      capMinutes: running?.capMinutes ?? null,
     }
   }
 
@@ -214,7 +226,7 @@ export function computeState(
     const usedSec = usageForSpan(active, sessions, now)
     const granted = graceCovers(grace, key, active.period.id)
     const budgetSec = active.period.minutes * 60 + (granted ? s.graceMinutes * 60 : 0)
-    const remainingSec = Math.max(0, budgetSec - usedSec)
+    const remainingSec = Math.max(0, Math.min(budgetSec - usedSec, capLeft))
     const phase: Phase =
       remainingSec <= 0
         ? 'exhausted'
@@ -238,6 +250,7 @@ export function computeState(
       graceAvailable: s.graceEnabled && !granted && remainingSec <= 0,
       graceUsedToday,
       freePass: false,
+      capMinutes: running?.capMinutes ?? null,
     }
   }
 
@@ -274,13 +287,14 @@ export function computeState(
     graceAvailable: false,
     graceUsedToday,
     freePass: false,
+    capMinutes: running?.capMinutes ?? null,
   }
 }
 
 /**
- * The moment a running session must stop: that window's budget running out or the window
- * closing, whichever comes first. May return a future timestamp; the caller stops only
- * when the result is <= now. Infinity on a free pass.
+ * The moment a running session must stop: its own cap, that window's budget, or the
+ * window closing, whichever comes first. May return a future timestamp; the caller stops
+ * only when the result is <= now. Infinity on a free pass.
  */
 export function stopPoint(
   now: number,
@@ -296,6 +310,10 @@ export function stopPoint(
   const running = sessions.find((x) => x.end === null && x.start <= now)
   if (!running) return spanAt(spans, now)?.end ?? Number.POSITIVE_INFINITY
 
+  const capLimit = running.capMinutes
+    ? running.start + running.capMinutes * 60_000
+    : Number.POSITIVE_INFINITY
+
   const active = spanAt(spans, now)
   if (!active) {
     // The session outlived its window (app closed): stop it at the last window's end.
@@ -303,7 +321,7 @@ export function stopPoint(
       .filter((sp) => sp.end <= now)
       .map((sp) => sp.end)
       .pop()
-    return Math.max(running.start, lastEnd ?? running.start)
+    return Math.min(capLimit, Math.max(running.start, lastEnd ?? running.start))
   }
 
   const granted = graceCovers(grace, key, active.period.id)
@@ -316,8 +334,8 @@ export function stopPoint(
   const left = Math.max(0, budget - charged)
   const from = Math.max(running.start, active.start)
   const available = (active.end - from) / 1000
-  if (available >= left) return Math.min(active.end, from + left * 1000)
-  return active.end
+  const windowLimit = available >= left ? Math.min(active.end, from + left * 1000) : active.end
+  return Math.min(windowLimit, capLimit)
 }
 
 /** One bonus per day, attached to the window that was open when it was granted. */

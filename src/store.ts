@@ -22,6 +22,7 @@ export function blank(): DB {
       graceMinutes: DEFAULT_SETTINGS.graceMinutes,
       graceEnabled: DEFAULT_SETTINGS.graceEnabled,
       freePassDay: null,
+      defaultCapMinutes: DEFAULT_SETTINGS.defaultCapMinutes,
     },
     sessions: [],
     grace: null,
@@ -52,6 +53,7 @@ function migrateSettings(raw: unknown): Settings {
       graceMinutes: Math.max(0, Number(s.graceMinutes ?? DEFAULT_SETTINGS.graceMinutes)),
       graceEnabled: s.graceEnabled !== false,
       freePassDay: s.freePassDay ?? null,
+      defaultCapMinutes: Math.max(0, Math.min(600, Number(s.defaultCapMinutes ?? 0))),
     }
   }
   return {
@@ -74,6 +76,7 @@ function migrateSettings(raw: unknown): Settings {
     graceMinutes: Math.max(0, Number(s.graceMinutes ?? 5)),
     graceEnabled: s.graceEnabled !== false,
     freePassDay: s.freePassDay ?? null,
+    defaultCapMinutes: 0,
   }
 }
 

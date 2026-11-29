@@ -1,5 +1,5 @@
 // Cache-first shell. Bump CACHE when shipping so the kid's iPad picks it up on next launch.
-const CACHE = 'cartoon-time-v3'
+const CACHE = 'cartoon-time-v4'
 const ASSETS = [
   './',
   './index.html',

@@ -207,3 +207,32 @@ test('seven-day summaries use each day own budget', () => {
   assert.equal(summary[0].budgetSec, 60 * 60) // weekday list: 20 + 40
   assert.equal(summary[1].budgetSec, 120 * 60) // weekend list
 })
+
+test('a session cap ends the session before the window budget', () => {
+  const capped = { ...ses(T(24, 7, 0), null), capMinutes: 5 }
+  assert.equal(stopPoint(T(24, 7, 2), [capped], s(), null), T(24, 7, 5))
+
+  const at3 = computeState(T(24, 7, 3), [capped], s(), null)
+  assert.equal(at3.capMinutes, 5)
+  assert.equal(at3.remainingSec, 2 * 60)
+
+  const at6 = computeState(T(24, 7, 6), [capped], s(), null)
+  assert.equal(at6.remainingSec, 0)
+  assert.equal(at6.phase, 'exhausted')
+})
+
+test('the cap does not eat the window budget', () => {
+  const done = { ...ses(T(24, 7, 0), T(24, 7, 5)), capMinutes: 5 }
+  const next = computeState(T(24, 7, 10), [done], s(), null)
+  assert.equal(next.usedSec, 5 * 60)
+  assert.equal(next.remainingSec, 15 * 60) // 20-minute window minus the 5 used
+  assert.equal(next.capMinutes, null)
+})
+
+test('a cap longer than the window is clamped by the budget and window', () => {
+  const long = { ...ses(T(24, 7, 0), null), capMinutes: 120 }
+  // 20-minute budget runs out before the 08:00 window edge.
+  assert.equal(stopPoint(T(24, 7, 2), [long], s(), null), T(24, 7, 20))
+  const st = computeState(T(24, 7, 2), [long], s(), null)
+  assert.equal(st.remainingSec, 18 * 60) // the window budget governs, not the 2-hour cap
+})

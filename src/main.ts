@@ -128,7 +128,7 @@ function kidModel(): KidModel {
       frac = 1
       break
     case 'running':
-      status = t('kid.running')
+      status = st.capMinutes ? t('kid.capped', { min: st.capMinutes }) : t('kid.running')
       break
     case 'warning':
       status = t('kid.warning')
@@ -299,6 +299,15 @@ function renderDash(): string {
       ? `<button class="btn" disabled>${t('dash.graceUsed')}</button>`
       : ''
 
+  // Hand-over control: start a session shorter than the window allows.
+  const startable = st.windowOpen && st.remainingSec > 0 && !st.running
+  const chip = (min: number | null) =>
+    `<button class="btn${min === null ? '' : ' primary'}" data-action="start-short"${
+      min === null ? '' : ` data-min="${min}"`
+    } ${startable ? '' : 'disabled'}>${
+      min === null ? t('dash.fullWindow') : t('dash.chipMin', { min })
+    }</button>`
+
   return `<div class="panel">
     <h1>${t('dash.title')}</h1>
     <div class="card">
@@ -312,6 +321,12 @@ function renderDash(): string {
           st.freePass ? t('dash.freePassOn') : t('dash.freePass')
         }</button>
       </div>
+    </div>
+    <div class="card">
+      <div class="kv"><span>${t('dash.startShort')}</span><span>${
+        st.running ? t('kid.running') : ''
+      }</span></div>
+      <div class="row">${chip(5)}${chip(10)}${chip(15)}${chip(null)}</div>
     </div>
     <div class="card">
       <div class="kv"><span>${t('dash.week')}</span><span>${fmtMinutes(weekTotal)}</span></div>
@@ -371,6 +386,10 @@ function renderSettings(): string {
       <label>${t('settings.graceEnabled')}
         <button class="btn" data-action="toggle-grace">${s.graceEnabled ? 'ON' : 'OFF'}</button>
       </label>
+      <label>${t('settings.cap')}
+        <input type="number" min="0" max="120" data-setting="defaultCapMinutes" value="${s.defaultCapMinutes}" />
+      </label>
+      <div class="sub">${t('settings.capHint')}</div>
     </div>
     <div class="row">
       <button class="btn" data-action="changepin">${t('settings.pin')}</button>
@@ -428,15 +447,9 @@ function tick(): void {
 
 // ---------------------------------------------------------------- actions
 
-function toggleSession(): void {
+function startSession(capMinutes: number | null): void {
   const st = state()
-  if (st.running) {
-    const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.grace)
-    st.running.end = Math.max(st.running.start, Math.min(nowMs(), stopAt))
-    persist()
-    render()
-    return
-  }
+  if (st.running) return
   if (st.phase === 'exhausted') {
     flash(t('kid.exhausted'))
     render()
@@ -447,9 +460,28 @@ function toggleSession(): void {
     render()
     return
   }
-  db.sessions.push({ id: crypto.randomUUID(), start: nowMs(), end: null, source: 'manual' })
+  db.sessions.push({
+    id: crypto.randomUUID(),
+    start: nowMs(),
+    end: null,
+    source: 'manual',
+    capMinutes: capMinutes && capMinutes > 0 ? capMinutes : null,
+  })
   persist()
+  view = 'kid'
   render()
+}
+
+function toggleSession(): void {
+  const st = state()
+  if (st.running) {
+    const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.grace)
+    st.running.end = Math.max(st.running.start, Math.min(nowMs(), stopAt))
+    persist()
+    render()
+    return
+  }
+  startSession(db.settings.defaultCapMinutes > 0 ? db.settings.defaultCapMinutes : null)
 }
 
 /** Closes sessions that ran past their window's budget or past the window itself. */
@@ -610,6 +642,9 @@ function handleAction(action: string, el: HTMLElement): void {
       render()
       break
     }
+    case 'start-short':
+      startSession(el.dataset.min ? Number(el.dataset.min) : null)
+      break
     case 'settings':
       view = 'settings'
       render()
