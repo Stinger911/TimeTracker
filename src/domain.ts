@@ -1,17 +1,28 @@
 // Pure budget engine. No DOM, no storage, no clock reads: every function takes `now`.
+//
+// Model: a day is a list of windows (Period), each with its own budget in minutes.
+// Budgets are independent — minutes unused in the morning window do not carry into the
+// evening one. Time outside every window is never charged. Windows may not overlap;
+// when they do, the earlier window owns the overlap and the later one is truncated.
+//
 // Portable as-is to Swift later; this file is the part worth porting first.
 
+export type Period = {
+  id: string
+  start: string // "07:00"
+  end: string // "08:00" — must be after start, same day
+  minutes: number
+}
+
 export type Settings = {
-  weekdayMinutes: number
-  weekendMinutes: number
-  weekdayStart: string // "16:30"
-  weekdayEnd: string
-  weekendStart: string
-  weekendEnd: string
+  weekday: Period[]
+  weekend: Period[]
   graceMinutes: number
   graceEnabled: boolean
   freePassDay: string | null // "YYYY-MM-DD"
 }
+
+export type GraceGrant = { day: string; periodId: string } | null
 
 export type Session = {
   id: string
@@ -20,17 +31,21 @@ export type Session = {
   source: 'manual' | 'grace'
 }
 
+export type Span = { period: Period; start: number; end: number }
+
 export type Phase = 'outside' | 'free' | 'available' | 'warning' | 'running' | 'exhausted'
 
 export type State = {
   phase: Phase
-  remainingSec: number
-  usedSec: number
+  period: Period | null
+  spanStart: number
+  spanEnd: number
   budgetSec: number
+  usedSec: number
+  remainingSec: number
   windowOpen: boolean
-  windowStart: number
-  windowEnd: number
   nextOpen: number | null
+  nextBudgetSec: number
   running: Session | null
   graceAvailable: boolean
   graceUsedToday: boolean
@@ -38,18 +53,13 @@ export type State = {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  weekdayMinutes: 60,
-  weekendMinutes: 90,
-  weekdayStart: '16:30',
-  weekdayEnd: '19:30',
-  weekendStart: '09:00',
-  weekendEnd: '19:30',
+  weekday: [{ id: 'wd-1', start: '16:30', end: '19:30', minutes: 60 }],
+  weekend: [{ id: 'we-1', start: '09:00', end: '19:30', minutes: 90 }],
   graceMinutes: 5,
   graceEnabled: true,
   freePassDay: null,
 }
 
-const DAY = 86_400_000
 const pad = (n: number) => String(n).padStart(2, '0')
 
 export const dayKey = (t: number): string => {
@@ -70,8 +80,8 @@ const atMinutes = (dayStart: number, minutes: number): number => {
 }
 
 const hmToMinutes = (hm: string): number => {
-  const [h, m] = hm.split(':').map(Number)
-  return h * 60 + m
+  const [h, m] = String(hm ?? '').split(':').map(Number)
+  return (h || 0) * 60 + (m || 0)
 }
 
 export const isWeekend = (t: number): boolean => {
@@ -79,167 +89,243 @@ export const isWeekend = (t: number): boolean => {
   return w === 0 || w === 6
 }
 
-/** Window for the local day containing `dayStart`. Handles windows that cross midnight. */
-export function windowForDay(dayStart: number, s: Settings): { start: number; end: number } {
-  const weekend = isWeekend(dayStart)
-  const startMin = hmToMinutes(weekend ? s.weekendStart : s.weekdayStart)
-  const endMin = hmToMinutes(weekend ? s.weekendEnd : s.weekdayEnd)
-  const start = atMinutes(dayStart, startMin)
-  let end = atMinutes(dayStart, endMin)
-  if (end <= start) end += DAY
-  return { start, end }
+let counter = 0
+export const newPeriod = (start = '16:00', end = '17:00', minutes = 30): Period => ({
+  id: `p${Date.now().toString(36)}${(counter++).toString(36)}`,
+  start,
+  end,
+  minutes,
+})
+
+/** Sorted by start, minutes clamped. Invalid windows are kept so the editor can show
+ *  them; spansForDay is what skips a window whose end is not after its start. */
+export function normalizePeriods(list: Period[] | undefined): Period[] {
+  if (!Array.isArray(list)) return []
+  return list
+    .filter((p) => p && typeof p.start === 'string' && typeof p.end === 'string')
+    .map((p) => ({
+      id: p.id || newPeriod().id,
+      start: p.start,
+      end: p.end,
+      minutes: Math.max(0, Math.min(600, Math.round(Number(p.minutes) || 0))),
+    }))
+    .sort((a, b) => hmToMinutes(a.start) - hmToMinutes(b.start))
 }
 
-export function budgetSeconds(dayStart: number, s: Settings): number {
-  return (isWeekend(dayStart) ? s.weekendMinutes : s.weekdayMinutes) * 60
-}
+export const periodsForDay = (dayStart: number, s: Settings): Period[] =>
+  normalizePeriods(isWeekend(dayStart) ? s.weekend : s.weekday)
 
-/** Splits [from,to) at local midnights. */
-export function splitByDay(from: number, to: number): Array<[number, number]> {
-  const out: Array<[number, number]> = []
-  let t = from
-  while (t < to) {
-    const ds = dayStartOf(t)
-    const nextMidnight = dayStartOf(ds + 26 * 3_600_000)
-    const end = Math.min(to, nextMidnight)
-    out.push([t, end])
-    if (end <= t) break
-    t = end
+export const isValidPeriod = (p: Period): boolean => hmToMinutes(p.end) > hmToMinutes(p.start)
+
+/** The day's windows as absolute intervals, overlaps truncated to the earlier window. */
+export function spansForDay(dayStart: number, s: Settings): Span[] {
+  const out: Span[] = []
+  let cursor = dayStart
+  for (const p of periodsForDay(dayStart, s)) {
+    if (!isValidPeriod(p)) continue
+    const start = Math.max(atMinutes(dayStart, hmToMinutes(p.start)), cursor)
+    const end = atMinutes(dayStart, hmToMinutes(p.end))
+    if (end <= start) continue
+    out.push({ period: p, start, end })
+    cursor = end
   }
   return out
 }
 
-/** Seconds charged against the cartoon budget for one local day. */
-export function usageForDay(dayStart: number, sessions: Session[], s: Settings, now: number): number {
-  const key = dayKey(dayStart)
-  if (s.freePassDay === key) return 0
-  const win = windowForDay(dayStart, s)
+export const spanAt = (spans: Span[], now: number): Span | null =>
+  spans.find((sp) => now >= sp.start && now < sp.end) ?? null
+
+/** Seconds charged inside one window. Windows never overlap, so no double counting. */
+export function usageForSpan(span: Span, sessions: Session[], now: number): number {
   let ms = 0
   for (const ses of sessions) {
     const end = ses.end ?? now
     if (end <= ses.start) continue
-    for (const [a0, a1] of splitByDay(ses.start, end)) {
-      if (dayKey(a0) !== key) continue
-      const from = Math.max(a0, win.start)
-      const to = Math.min(a1, win.end)
-      if (to > from) ms += to - from
-    }
+    const from = Math.max(ses.start, span.start)
+    const to = Math.min(end, span.end)
+    if (to > from) ms += to - from
   }
   return Math.round(ms / 1000)
 }
 
-export function usageForDays(
-  lastDayStarts: number[],
+export function usageForDay(dayStart: number, sessions: Session[], s: Settings, now: number): number {
+  if (s.freePassDay === dayKey(dayStart)) return 0
+  return spansForDay(dayStart, s).reduce((sum, sp) => sum + usageForSpan(sp, sessions, now), 0)
+}
+
+export function budgetForDay(dayStart: number, s: Settings): number {
+  return periodsForDay(dayStart, s).reduce(
+    (sum, p) => sum + (isValidPeriod(p) ? p.minutes * 60 : 0),
+    0,
+  )
+}
+
+export function daySummaries(
+  dayStarts: number[],
   sessions: Session[],
   s: Settings,
   now: number,
 ): Array<{ dayStart: number; usedSec: number; budgetSec: number }> {
-  return lastDayStarts.map((ds) => ({
+  return dayStarts.map((ds) => ({
     dayStart: ds,
     usedSec: usageForDay(ds, sessions, s, now),
-    budgetSec: budgetSeconds(ds, s),
+    budgetSec: budgetForDay(ds, s),
   }))
 }
+
+const graceCovers = (grace: GraceGrant, key: string, periodId: string): boolean =>
+  !!grace && grace.day === key && grace.periodId === periodId
 
 export function computeState(
   now: number,
   sessions: Session[],
   s: Settings,
-  graceUsedDay: string | null,
+  grace: GraceGrant,
 ): State {
   const ds = dayStartOf(now)
   const key = dayKey(ds)
-  const win = windowForDay(ds, s)
   const freePass = s.freePassDay === key
-  const usedSec = usageForDay(ds, sessions, s, now)
-  const graceUsedToday = graceUsedDay === key
-  const budgetSec = budgetSeconds(ds, s) + (graceUsedToday ? s.graceMinutes * 60 : 0)
-  const remainingSec = Math.max(0, budgetSec - usedSec)
+  const spans = spansForDay(ds, s)
   const running = sessions.find((x) => x.end === null && x.start <= now) ?? null
-  const windowOpen = freePass || (now >= win.start && now < win.end)
-  const graceAvailable = s.graceEnabled && !graceUsedToday && remainingSec <= 0
+  const active = spanAt(spans, now)
+  const graceUsedToday = !!grace && grace.day === key
 
-  let phase: Phase
-  if (freePass) phase = 'free'
-  else if (remainingSec <= 0) phase = 'exhausted'
-  else if (running) phase = 'running'
-  else if (!windowOpen) phase = 'outside'
-  else phase = remainingSec <= 300 ? 'warning' : 'available'
+  if (freePass) {
+    const budgetSec = budgetForDay(ds, s)
+    return {
+      phase: 'free',
+      period: active?.period ?? null,
+      spanStart: active?.start ?? 0,
+      spanEnd: active?.end ?? 0,
+      budgetSec,
+      usedSec: 0,
+      remainingSec: budgetSec,
+      windowOpen: true,
+      nextOpen: null,
+      nextBudgetSec: 0,
+      running,
+      graceAvailable: false,
+      graceUsedToday,
+      freePass: true,
+    }
+  }
 
+  if (active) {
+    const usedSec = usageForSpan(active, sessions, now)
+    const granted = graceCovers(grace, key, active.period.id)
+    const budgetSec = active.period.minutes * 60 + (granted ? s.graceMinutes * 60 : 0)
+    const remainingSec = Math.max(0, budgetSec - usedSec)
+    const phase: Phase =
+      remainingSec <= 0
+        ? 'exhausted'
+        : running
+          ? 'running'
+          : remainingSec <= 300
+            ? 'warning'
+            : 'available'
+    return {
+      phase,
+      period: active.period,
+      spanStart: active.start,
+      spanEnd: active.end,
+      budgetSec,
+      usedSec,
+      remainingSec,
+      windowOpen: true,
+      nextOpen: null,
+      nextBudgetSec: 0,
+      running,
+      graceAvailable: s.graceEnabled && !granted && remainingSec <= 0,
+      graceUsedToday,
+      freePass: false,
+    }
+  }
+
+  // Outside every window: say when the next one opens and what it carries.
+  const later = spans.find((sp) => sp.start > now)
   let nextOpen: number | null = null
-  if (!windowOpen && !freePass) {
-    if (now < win.start) nextOpen = win.start
-    else {
-      const tomorrow = dayStartOf(ds + 26 * 3_600_000)
-      nextOpen = windowForDay(tomorrow, s).start
+  let nextBudgetSec = 0
+  if (later) {
+    nextOpen = later.start
+    nextBudgetSec = later.period.minutes * 60
+  } else {
+    for (let i = 1; i <= 7 && nextOpen === null; i++) {
+      const dsNext = dayStartOf(ds + i * 26 * 3_600_000)
+      const first = spansForDay(dsNext, s)[0]
+      if (first) {
+        nextOpen = first.start
+        nextBudgetSec = first.period.minutes * 60
+      }
     }
   }
 
   return {
-    phase,
-    remainingSec,
-    usedSec,
-    budgetSec,
-    windowOpen,
-    windowStart: win.start,
-    windowEnd: win.end,
+    phase: 'outside',
+    period: null,
+    spanStart: 0,
+    spanEnd: 0,
+    budgetSec: 0,
+    usedSec: 0,
+    remainingSec: 0,
+    windowOpen: false,
     nextOpen,
+    nextBudgetSec,
     running,
-    graceAvailable,
+    graceAvailable: false,
     graceUsedToday,
-    freePass,
+    freePass: false,
   }
 }
 
 /**
- * The moment a running session must stop: budget exhaustion or window close,
- * whichever comes first. May return a future timestamp; the caller stops the
- * session only when the result is <= now. Infinity when the day is a free pass.
+ * The moment a running session must stop: that window's budget running out or the window
+ * closing, whichever comes first. May return a future timestamp; the caller stops only
+ * when the result is <= now. Infinity on a free pass.
  */
 export function stopPoint(
   now: number,
   sessions: Session[],
   s: Settings,
-  graceUsedDay: string | null,
+  grace: GraceGrant,
 ): number {
   const ds = dayStartOf(now)
   const key = dayKey(ds)
   if (s.freePassDay === key) return Number.POSITIVE_INFINITY
-  const win = windowForDay(ds, s)
 
+  const spans = spansForDay(ds, s)
   const running = sessions.find((x) => x.end === null && x.start <= now)
-  if (!running) return win.end
+  if (!running) return spanAt(spans, now)?.end ?? Number.POSITIVE_INFINITY
 
-  const budget = budgetSeconds(ds, s) + (graceUsedDay === key ? s.graceMinutes * 60 : 0)
-  const clipped = (a0: number, a1: number) =>
-    Math.max(0, (Math.min(a1, win.end) - Math.max(a0, win.start)) / 1000)
-
-  // Time already charged today by finished sessions.
-  let charged = 0
-  for (const ses of sessions) {
-    if (ses.id === running.id) continue
-    const end = ses.end ?? now
-    if (end <= ses.start) continue
-    for (const [a0, a1] of splitByDay(ses.start, end)) {
-      if (dayKey(a0) === key) charged += clipped(a0, a1)
-    }
+  const active = spanAt(spans, now)
+  if (!active) {
+    // The session outlived its window (app closed): stop it at the last window's end.
+    const lastEnd = spans
+      .filter((sp) => sp.end <= now)
+      .map((sp) => sp.end)
+      .pop()
+    return Math.max(running.start, lastEnd ?? running.start)
   }
 
-  let left = Math.max(0, budget - charged)
-  for (const [a0, a1] of splitByDay(running.start, win.end)) {
-    const from = Math.max(a0, win.start)
-    const to = Math.min(a1, win.end)
-    if (to <= from) continue
-    const secs = (to - from) / 1000
-    if (secs >= left) return Math.min(win.end, from + left * 1000)
-    left -= secs
-  }
-  return win.end
+  const granted = graceCovers(grace, key, active.period.id)
+  const budget = active.period.minutes * 60 + (granted ? s.graceMinutes * 60 : 0)
+  const charged = usageForSpan(
+    active,
+    sessions.filter((x) => x.id !== running.id),
+    now,
+  )
+  const left = Math.max(0, budget - charged)
+  const from = Math.max(running.start, active.start)
+  const available = (active.end - from) / 1000
+  if (available >= left) return Math.min(active.end, from + left * 1000)
+  return active.end
 }
 
-/** Adds `seconds` of grace to today's budget, at most once per day. */
-export function grantGrace(graceUsedDay: string | null, now: number, s: Settings): string | null {
-  if (!s.graceEnabled) return graceUsedDay
+/** One bonus per day, attached to the window that was open when it was granted. */
+export function grantGrace(grace: GraceGrant, now: number, s: Settings): GraceGrant {
+  if (!s.graceEnabled) return grace
   const key = dayKey(now)
-  return graceUsedDay === key ? graceUsedDay : key
+  const active = spanAt(spansForDay(dayStartOf(now), s), now)
+  if (!active) return grace
+  if (grace && grace.day === key && grace.periodId === active.period.id) return grace
+  return { day: key, periodId: active.period.id }
 }

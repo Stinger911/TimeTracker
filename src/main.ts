@@ -3,9 +3,15 @@ import {
   computeState,
   dayStartOf,
   dayKey,
-  usageForDays,
+  daySummaries,
+  isValidPeriod,
+  newPeriod,
+  normalizePeriods,
+  spansForDay,
+  usageForSpan,
   stopPoint,
   grantGrace,
+  type Period,
   type State,
 } from './domain'
 import { load, save, verifyPin, setPin, toExport, fromExport } from './store'
@@ -16,6 +22,7 @@ const app = document.getElementById('app')!
 const DAY = 86_400_000
 
 type View = 'kid' | 'setup' | 'gate' | 'dash' | 'settings'
+type Kind = 'weekday' | 'weekend'
 
 let db: DB = load()
 let view: View = db.pin ? 'kid' : 'setup'
@@ -59,6 +66,13 @@ function sanitize(): void {
   for (const s of db.sessions) if (s.end === null && now < s.start) s.end = s.start
 }
 
+const state = (): State => computeState(nowMs(), db.sessions, db.settings, db.grace)
+
+const graceBonus = (periodId: string, todayKey: string): number =>
+  db.grace && db.grace.day === todayKey && db.grace.periodId === periodId
+    ? db.settings.graceMinutes * 60
+    : 0
+
 // ---------------------------------------------------------------- model
 
 type KidModel = {
@@ -75,10 +89,9 @@ type KidModel = {
 const CIRC = 2 * Math.PI * 88
 
 function kidModel(): KidModel {
-  const st: State = computeState(nowMs(), db.sessions, db.settings, db.graceUsedDay)
-  const frac = st.budgetSec > 0 ? Math.max(0, Math.min(1, st.remainingSec / st.budgetSec)) : 0
-  const color = st.remainingSec <= 0 ? '#ef4444' : st.remainingSec <= 300 ? '#f59e0b' : '#22c55e'
+  const st = state()
   const running = !!st.running
+  let frac = st.budgetSec > 0 ? Math.max(0, Math.min(1, st.remainingSec / st.budgetSec)) : 0
 
   let remain = fmtRemaining(st.remainingSec)
   let status = t('kid.left')
@@ -91,20 +104,22 @@ function kidModel(): KidModel {
     case 'free':
       remain = '\u221e'
       status = t('kid.freeDay')
-      action = running ? t('kid.stop') : t('kid.start')
       break
     case 'exhausted':
       remain = '0:00'
-      status = t('kid.exhausted')
+      status = st.nextOpen ? t('kid.exhaustedNext', { time: fmtClock(st.nextOpen) }) : t('kid.exhausted')
       action = t('kid.start')
       disabled = true
       tone = 'idle'
       exhausted = true
       break
     case 'outside':
-      status = st.nextOpen ? t('kid.outside', { time: fmtClock(st.nextOpen) }) : t('kid.closedNow')
+      // Show the budget the next window carries, with the ring at rest.
+      remain = st.nextOpen ? fmtRemaining(st.nextBudgetSec) : '\u2014'
+      status = st.nextOpen ? t('kid.outside', { time: fmtClock(st.nextOpen) }) : t('kid.noWindows')
       disabled = true
       tone = 'idle'
+      frac = 1
       break
     case 'running':
       status = t('kid.running')
@@ -115,6 +130,15 @@ function kidModel(): KidModel {
   }
 
   if (flashUntil > nowMs() && flashText) status = flashText
+
+  const color =
+    st.phase === 'exhausted' || st.phase === 'outside'
+      ? '#8a98ab'
+      : st.remainingSec <= 0
+        ? '#ef4444'
+        : st.remainingSec <= 300
+          ? '#f59e0b'
+          : '#22c55e'
 
   return {
     remain,
@@ -184,8 +208,7 @@ function renderGate(): string {
 }
 
 function renderSetup(): string {
-  const changing = !!db.pin
-  const title = setupFirst === null ? (changing ? t('gate.newPin') : t('gate.newPin')) : t('gate.confirmPin')
+  const title = setupFirst === null ? t('gate.newPin') : t('gate.confirmPin')
   const dots = Math.min(pinBuf.length, 4)
   return `<div class="gate">
     <h1>${title}</h1>
@@ -200,13 +223,16 @@ function renderSetup(): string {
 
 function renderDash(): string {
   const now = nowMs()
-  const st = computeState(now, db.sessions, db.settings, db.graceUsedDay)
+  const st = state()
   const s = db.settings
+  const todayKey = dayKey(now)
+  const spans = spansForDay(dayStartOf(now), s)
 
   const weekStarts: number[] = []
   for (let i = 6; i >= 0; i--) weekStarts.push(dayStartOf(dayStartOf(now) - i * DAY))
-  const week = usageForDays(weekStarts, db.sessions, s, now)
+  const week = daySummaries(weekStarts, db.sessions, s, now)
   const max = Math.max(...week.map((d) => d.budgetSec), 1)
+  const weekTotal = week.reduce((sum, d) => sum + d.usedSec, 0)
 
   const bars = week
     .map((d) => {
@@ -219,10 +245,28 @@ function renderDash(): string {
     })
     .join('')
 
-  const todayKey = dayKey(now)
-  const todays = db.sessions
-    .filter((x) => dayKey(x.start) === todayKey)
-    .sort((a, b) => b.start - a.start)
+  // Per-window usage: budgets are independent, so each window gets its own line.
+  const winRows = spans
+    .map((sp) => {
+      const used = usageForSpan(sp, db.sessions, now)
+      const budget = sp.period.minutes * 60 + graceBonus(sp.period.id, todayKey)
+      const isActive = now >= sp.start && now < sp.end
+      const done = used >= budget
+      return `<div class="wrow${isActive ? ' active' : ''}">
+        <b>${fmtClock(sp.start)}\u2013${fmtClock(sp.end)}</b>
+        <span class="${done ? 'over' : ''}">${fmtMinutes(used)} / ${fmtMinutes(budget)}</span>
+        ${isActive ? `<em>${t('dash.now')}</em>` : '<em></em>'}
+      </div>`
+    })
+    .join('')
+
+  const totalUsed = spans.reduce((sum, sp) => sum + usageForSpan(sp, db.sessions, now), 0)
+  const totalBudget = spans.reduce(
+    (sum, sp) => sum + sp.period.minutes * 60 + graceBonus(sp.period.id, todayKey),
+    0,
+  )
+
+  const todays = db.sessions.filter((x) => dayKey(x.start) === todayKey).sort((a, b) => b.start - a.start)
   const rows = todays.length
     ? todays
         .map((x) => {
@@ -237,13 +281,12 @@ function renderDash(): string {
         .join('')
     : `<div class="session"><span>${t('dash.noSessions')}</span></div>`
 
-  const win = `${fmtClock(st.windowStart)}\u2013${fmtClock(st.windowEnd)}`
   const windowLine = st.freePass
     ? t('dash.freePassOn')
     : st.windowOpen
       ? t('dash.windowOpen')
       : t('dash.windowClosed')
-  const weekTotal = week.reduce((sum, d) => sum + d.usedSec, 0)
+
   const graceBtn = st.graceAvailable
     ? `<button class="btn primary" data-action="grace">${t('dash.grace', { min: s.graceMinutes })}</button>`
     : st.graceUsedToday
@@ -253,15 +296,11 @@ function renderDash(): string {
   return `<div class="panel">
     <h1>${t('dash.title')}</h1>
     <div class="card">
-      <div class="kv"><span>${t('dash.today')}</span><span>${t('dash.window', {
-        from: fmtClock(st.windowStart),
-        to: fmtClock(st.windowEnd),
-      })}</span></div>
-      <div class="big-num">${t('dash.used', {
-        used: fmtMinutes(st.usedSec),
-        budget: fmtMinutes(st.budgetSec),
-      })}</div>
-      <div class="sub">${windowLine} \u00b7 ${win}</div>
+      <div class="kv"><span>${t('dash.today')}</span><span>${windowLine}</span></div>
+      <div class="wins">${winRows || `<div class="sub">${t('settings.noWindows')}</div>`}</div>
+      <div class="kv total"><span>${t('dash.total')}</span><span>${fmtMinutes(totalUsed)} / ${fmtMinutes(
+        totalBudget,
+      )}</span></div>
       <div class="row">${graceBtn}
         <button class="btn" data-action="freepass">${
           st.freePass ? t('dash.freePassOn') : t('dash.freePass')
@@ -286,32 +325,39 @@ function renderDash(): string {
   </div>`
 }
 
+function periodEditor(kind: Kind): string {
+  const list: Period[] = db.settings[kind]
+  const rows = list
+    .map((p) => {
+      const bad = !isValidPeriod(p)
+      return `<div class="period${bad ? ' invalid' : ''}" data-kind="${kind}" data-id="${p.id}">
+        <input type="time" data-period="start" value="${p.start}" />
+        <input type="time" data-period="end" value="${p.end}" />
+        <input type="number" min="0" max="600" data-period="minutes" value="${p.minutes}" />
+        <button class="del" data-action="period-remove" data-kind="${kind}" data-id="${p.id}">\u2715</button>
+      </div>${bad ? `<div class="warn">${t('settings.invalid')}</div>` : ''}`
+    })
+    .join('')
+  return `<div class="card">
+    <div class="kv"><span>${
+      kind === 'weekday' ? t('settings.weekdayWindows') : t('settings.weekendWindows')
+    }</span><span>${fmtMinutes(
+      list.reduce((sum, p) => sum + (isValidPeriod(p) ? p.minutes * 60 : 0), 0),
+    )}</span></div>
+    ${list.length ? `<div class="period head"><span>${t('settings.from')}</span><span>${t(
+      'settings.to',
+    )}</span><span>${t('settings.minutes')}</span><span></span></div>` : ''}
+    ${rows || `<div class="sub">${t('settings.noWindows')}</div>`}
+    <button class="btn" data-action="period-add" data-kind="${kind}">+ ${t('settings.addWindow')}</button>
+  </div>`
+}
+
 function renderSettings(): string {
   const s = db.settings
   return `<div class="panel">
     <h1>${t('settings.title')}</h1>
-    <div class="card">
-      <label>${t('settings.weekday')}
-        <input type="number" min="0" max="600" data-setting="weekdayMinutes" value="${s.weekdayMinutes}" />
-      </label>
-      <label>${t('settings.weekend')}
-        <input type="number" min="0" max="600" data-setting="weekendMinutes" value="${s.weekendMinutes}" />
-      </label>
-    </div>
-    <div class="card">
-      <label>${t('settings.weekdayWindow')}
-        <div class="row">
-          <input type="time" data-setting="weekdayStart" value="${s.weekdayStart}" />
-          <input type="time" data-setting="weekdayEnd" value="${s.weekdayEnd}" />
-        </div>
-      </label>
-      <label>${t('settings.weekendWindow')}
-        <div class="row">
-          <input type="time" data-setting="weekendStart" value="${s.weekendStart}" />
-          <input type="time" data-setting="weekendEnd" value="${s.weekendEnd}" />
-        </div>
-      </label>
-    </div>
+    ${periodEditor('weekday')}
+    ${periodEditor('weekend')}
     <div class="card">
       <label>${t('settings.grace')}
         <input type="number" min="0" max="60" data-setting="graceMinutes" value="${s.graceMinutes}" />
@@ -377,9 +423,9 @@ function tick(): void {
 // ---------------------------------------------------------------- actions
 
 function toggleSession(): void {
-  const st = computeState(nowMs(), db.sessions, db.settings, db.graceUsedDay)
+  const st = state()
   if (st.running) {
-    const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.graceUsedDay)
+    const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.grace)
     st.running.end = Math.max(st.running.start, Math.min(nowMs(), stopAt))
     persist()
     render()
@@ -391,7 +437,7 @@ function toggleSession(): void {
     return
   }
   if (!st.windowOpen) {
-    flash(st.nextOpen ? t('kid.outside', { time: fmtClock(st.nextOpen) }) : t('kid.closedNow'))
+    flash(st.nextOpen ? t('kid.outside', { time: fmtClock(st.nextOpen) }) : t('kid.noWindows'))
     render()
     return
   }
@@ -400,11 +446,11 @@ function toggleSession(): void {
   render()
 }
 
-/** Closes sessions that ran past the budget or past the window. */
+/** Closes sessions that ran past their window's budget or past the window itself. */
 function enforceLimits(): void {
-  const st = computeState(nowMs(), db.sessions, db.settings, db.graceUsedDay)
+  const st = state()
   if (!st.running) return
-  const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.graceUsedDay)
+  const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.grace)
   if (stopAt <= nowMs()) {
     st.running.end = Math.max(st.running.start, stopAt)
     persist()
@@ -505,7 +551,22 @@ function wireImport(): void {
   })
 }
 
-function handleAction(action: string): void {
+function addPeriod(kind: Kind): void {
+  const list = db.settings[kind]
+  const last = list[list.length - 1]
+  const start = last ? last.end : '16:00'
+  const [h, m] = start.split(':').map(Number)
+  const endMinutes = Math.min(23 * 60 + 59, h * 60 + m + 60)
+  const end = `${String(Math.floor(endMinutes / 60)).padStart(2, '0')}:${String(
+    endMinutes % 60,
+  ).padStart(2, '0')}`
+  list.push(newPeriod(start, end, 30))
+  db.settings[kind] = normalizePeriods(list)
+  persist()
+  render()
+}
+
+function handleAction(action: string, el: HTMLElement): void {
   switch (action) {
     case 'toggle':
       toggleSession()
@@ -513,22 +574,32 @@ function handleAction(action: string): void {
     case 'gate-cancel':
       closeGate()
       break
-    case 'setup-cancel': {
+    case 'setup-cancel':
       pinBuf = ''
       setupFirst = null
       gateError = ''
       view = db.pin ? 'kid' : 'setup'
       render()
       break
-    }
     case 'grace':
-      db.graceUsedDay = grantGrace(db.graceUsedDay, nowMs(), db.settings)
+      db.grace = grantGrace(db.grace, nowMs(), db.settings)
       persist()
       render()
       break
     case 'freepass': {
       const key = dayKey(nowMs())
       db.settings.freePassDay = db.settings.freePassDay === key ? null : key
+      persist()
+      render()
+      break
+    }
+    case 'period-add':
+      addPeriod((el.dataset.kind as Kind) ?? 'weekday')
+      break
+    case 'period-remove': {
+      const kind = (el.dataset.kind as Kind) ?? 'weekday'
+      const id = el.dataset.id
+      db.settings[kind] = db.settings[kind].filter((p) => p.id !== id)
       persist()
       render()
       break
@@ -562,7 +633,7 @@ function handleAction(action: string): void {
     case 'reset':
       if (confirm(t('settings.resetConfirm'))) {
         db.sessions = []
-        db.graceUsedDay = null
+        db.grace = null
         db.settings.freePassDay = null
         persist()
         render()
@@ -586,19 +657,40 @@ app.addEventListener('click', (e) => {
     return
   }
   const el = target.closest('[data-action]') as HTMLElement | null
-  if (el) handleAction(el.dataset.action ?? '')
+  if (el) handleAction(el.dataset.action ?? '', el)
 })
 
 app.addEventListener('change', (e) => {
   const el = e.target as HTMLInputElement
+
+  const row = el.closest('.period') as HTMLElement | null
+  if (row) {
+    const kind = (row.dataset.kind as Kind) ?? 'weekday'
+    const id = row.dataset.id
+    const target = db.settings[kind].find((p) => p.id === id)
+    const field = el.dataset.period
+    if (target && field) {
+      if (field === 'minutes') {
+        const n = Number(el.value)
+        target.minutes = Number.isFinite(n) ? Math.max(0, Math.min(600, Math.round(n))) : 0
+      } else if (field === 'start' || field === 'end') {
+        target[field] = el.value
+      }
+      db.settings[kind] = normalizePeriods(db.settings[kind])
+      persist()
+      render()
+    }
+    return
+  }
+
   const key = el.dataset.setting
   if (!key) return
-  const s = db.settings as unknown as Record<string, unknown>
   if (el.type === 'number') {
     const n = Number(el.value)
-    if (Number.isFinite(n)) s[key] = Math.max(0, Math.min(600, Math.round(n)))
-  } else {
-    s[key] = el.value
+    if (Number.isFinite(n)) {
+      const s = db.settings as unknown as Record<string, number>
+      s[key] = Math.max(0, Math.min(600, Math.round(n)))
+    }
   }
   persist()
 })

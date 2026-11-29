@@ -12,8 +12,8 @@ Developer account, no weekly re-sign.
 ## What it does
 
 - Kid screen: one ring, one button. Start when the cartoon starts, stop when it ends.
-- Budget: separate weekday / weekend minutes, counted only inside the allowed hours.
-- Hours: weekday and weekend windows; outside them the button stays disabled.
+- Budget: separate weekday / weekend window lists, each window with its own minutes.
+- Windows: one or more per day kind; outside all of them the button stays disabled.
 - Wall: at zero the kid screen locks with "Time's up for today".
 - Parent gate: hold the ring for a second, then a 4-digit PIN.
 - Parent screen: used / budget, 7-day strip, today's sessions, grace (+5 min, once a

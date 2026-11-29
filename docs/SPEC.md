@@ -16,9 +16,10 @@ In:
 - Manual stopwatch logging: the kid taps Start when a cartoon starts, Stop when it ends.
 - Shortcuts automation logging via URL scheme (App Opened / App Closed triggers).
 - Daily budget, split weekday / weekend, measured in minutes.
-- Allowed time windows (e.g. weekdays 16:30–19:30, weekends 09:00–19:30).
+- One or more allowed windows per day kind, each with its own budget (e.g. weekday
+  07:00–08:00 = 20 min, 17:00–19:30 = 40 min). Minutes do not carry between windows.
 - Full-screen "time's up" wall with parent PIN escape.
-- One 5-minute grace per day, granted from the parent gate.
+- One bonus per window per day, granted from the parent gate (never carries between windows).
 - Parent dashboard: today's remaining time, session list, 7-day bar strip.
 - English UI shipped; all strings in a String Catalog for later translation.
 
@@ -79,14 +80,17 @@ Session state machine (Domain):
 
 ## 6. Data model
 
-    Settings         budgetWeekdayMinutes: Int (default 60)
-                     budgetWeekendMinutes: Int (default 90)
-                     windowWeekday: TimeRange (16:30–19:30)
-                     windowWeekend: TimeRange (09:00–19:30)
+    Settings         weekday: [Period]        // ordered, non-overlapping after normalize
+                     weekend: [Period]
                      graceMinutes: Int (5)
                      graceEnabled: Bool
                      freePassUntil: Date?      // "family movie" override for today
-                     exportSchemaVersion: Int
+
+    Period           id: String
+                     start: "07:00", end: "08:00"   // same day, end > start
+                     minutes: Int                   // this window's own budget
+
+    GraceGrant       day: String, periodId: String   // one bonus per day, per window
 
     Session          startedAt: Date, endedAt: Date?
                      source: manual | shortcut | wall_grace

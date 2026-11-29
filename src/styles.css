@@ -346,3 +346,82 @@ label {
   font-size: 14px;
   min-height: 18px;
 }
+
+/* ---------- windows ---------- */
+
+.wins {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wrow {
+  display: grid;
+  grid-template-columns: 1fr auto 4em;
+  gap: 10px;
+  align-items: center;
+  font-size: 15px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrow b {
+  color: var(--text);
+  font-weight: 550;
+}
+
+.wrow.active b {
+  color: var(--accent);
+}
+
+.wrow .over {
+  color: var(--red);
+}
+
+.wrow em {
+  font-style: normal;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--accent);
+  text-align: right;
+}
+
+.kv.total {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-weight: 550;
+}
+
+.period {
+  display: grid;
+  grid-template-columns: 1fr 1fr 5.5em 2.8em;
+  gap: 8px;
+  align-items: center;
+}
+
+.period.head {
+  font-size: 12px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.period.invalid input[type='time'] {
+  border-color: var(--red);
+}
+
+.period .del {
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.warn {
+  color: var(--red);
+  font-size: 12px;
+}
+
