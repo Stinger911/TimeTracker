@@ -21,6 +21,10 @@ export type Settings = {
   graceEnabled: boolean
   freePassDay: string | null // "YYYY-MM-DD"
   defaultCapMinutes: number // 0 = no per-session cap
+  /** Hold the screen awake while a countdown runs (Screen Wake Lock). */
+  keepAwake: boolean
+  /** Which sound plays when the countdown stops — a sounds.ts id, 'none' = silent. */
+  stopSound: string
 }
 
 export type GraceGrant = { day: string; periodId: string } | null
@@ -64,6 +68,8 @@ export const DEFAULT_SETTINGS: Settings = {
   graceEnabled: true,
   freePassDay: null,
   defaultCapMinutes: 0,
+  keepAwake: true,
+  stopSound: 'chime',
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')

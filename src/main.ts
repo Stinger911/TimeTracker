@@ -17,6 +17,7 @@ import {
 import { load, save, verifyPin, setPin, toExport, fromExport } from './store'
 import type { DB } from './store'
 import { t, fmtRemaining, fmtClock, fmtMinutes, fmtSessionLen } from './i18n'
+import { playSound, primeAudio, SOUND_IDS } from './sounds'
 
 const app = document.getElementById('app')!
 const DAY = 86_400_000
@@ -390,6 +391,16 @@ function renderSettings(): string {
         <input type="number" min="0" max="120" data-setting="defaultCapMinutes" value="${s.defaultCapMinutes}" />
       </label>
       <div class="sub">${t('settings.capHint')}</div>
+      <label class="check"><input type="checkbox" data-setting="keepAwake" ${
+        s.keepAwake ? 'checked' : ''
+      } /><span>${t('settings.keepAwake')}</span></label>
+      <label>${t('settings.stopSound')}
+        <select data-setting="stopSound">${SOUND_IDS.map(
+          (id) =>
+            `<option value="${id}"${s.stopSound === id ? ' selected' : ''}>${t(`sounds.${id}`)}</option>`,
+        ).join('')}</select>
+      </label>
+      <div class="sub">${t('settings.soundHint')}</div>
     </div>
     <div class="row">
       <button class="btn" data-action="changepin">${t('settings.pin')}</button>
@@ -445,6 +456,47 @@ function tick(): void {
   kid?.classList.toggle('exhausted', m.exhausted)
 }
 
+// ---------------------------------------------------------------- wake lock
+
+/** Minimal local shape of the Wake Lock API (not in every TS lib yet). */
+type WakeSentinel = {
+  released: boolean
+  release: () => Promise<void>
+  addEventListener(type: 'release', listener: () => void): void
+}
+
+let wakeSentinel: WakeSentinel | null = null
+
+/** Asks the screen not to dim or sleep while a countdown runs, if the setting allows it. */
+async function syncWakeLock(): Promise<void> {
+  const want =
+    db.settings.keepAwake && !!state().running && document.visibilityState === 'visible'
+  const nav = navigator as Navigator & {
+    wakeLock?: { request: (type: 'screen') => Promise<WakeSentinel> }
+  }
+  if (want && !wakeSentinel && nav.wakeLock) {
+    try {
+      const s = await nav.wakeLock.request('screen')
+      // The OS can revoke the lock (tab switch, screen off): forget it so we re-ask.
+      s.addEventListener('release', () => {
+        if (wakeSentinel === s) wakeSentinel = null
+      })
+      wakeSentinel = s
+    } catch {
+      wakeSentinel = null
+    }
+  }
+  if (!want && wakeSentinel) {
+    const s = wakeSentinel
+    wakeSentinel = null
+    try {
+      await s.release()
+    } catch {
+      /* already gone */
+    }
+  }
+}
+
 // ---------------------------------------------------------------- actions
 
 function startSession(capMinutes: number | null): void {
@@ -469,6 +521,7 @@ function startSession(capMinutes: number | null): void {
   })
   persist()
   view = 'kid'
+  void syncWakeLock()
   render()
 }
 
@@ -478,6 +531,8 @@ function toggleSession(): void {
     const stopAt = stopPoint(nowMs(), db.sessions, db.settings, db.grace)
     st.running.end = Math.max(st.running.start, Math.min(nowMs(), stopAt))
     persist()
+    playSound(db.settings.stopSound)
+    void syncWakeLock()
     render()
     return
   }
@@ -492,6 +547,8 @@ function enforceLimits(): void {
   if (stopAt <= nowMs()) {
     st.running.end = Math.max(st.running.start, stopAt)
     persist()
+    playSound(db.settings.stopSound)
+    void syncWakeLock()
     render()
   }
 }
@@ -726,7 +783,12 @@ app.addEventListener('change', (e) => {
 
   const key = el.dataset.setting
   if (!key) return
-  if (el.type === 'number') {
+  if (el instanceof HTMLSelectElement) {
+    ;(db.settings as unknown as Record<string, string>)[key] = el.value
+    if (key === 'stopSound') playSound(el.value) // the parent hears what they picked
+  } else if (el.type === 'checkbox') {
+    ;(db.settings as unknown as Record<string, boolean>)[key] = el.checked
+  } else if (el.type === 'number') {
     const n = Number(el.value)
     if (Number.isFinite(n)) {
       const s = db.settings as unknown as Record<string, number>
@@ -734,6 +796,7 @@ app.addEventListener('change', (e) => {
     }
   }
   persist()
+  void syncWakeLock()
 })
 
 const ringEl = () => document.getElementById('ring')
@@ -797,9 +860,16 @@ app.addEventListener('contextmenu', (e) => e.preventDefault())
 sanitize()
 persist()
 render()
+// Audio needs a user gesture before it can play from a timer later.
+window.addEventListener('pointerdown', primeAudio, { once: true })
+// The OS drops the wake lock when the tab hides; re-ask when it comes back.
+document.addEventListener('visibilitychange', () => {
+  void syncWakeLock()
+})
 window.setInterval(() => {
   enforceLimits()
   tick()
+  void syncWakeLock()
 }, 500)
 
 if ('serviceWorker' in navigator) {

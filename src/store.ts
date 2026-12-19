@@ -1,5 +1,6 @@
 import type { GraceGrant, Session, Settings } from './domain'
 import { DEFAULT_SETTINGS, dayStartOf, isWeekend, normalizePeriods } from './domain'
+import { isSoundId } from './sounds'
 
 export type DB = {
   v: 2
@@ -23,6 +24,8 @@ export function blank(): DB {
       graceEnabled: DEFAULT_SETTINGS.graceEnabled,
       freePassDay: null,
       defaultCapMinutes: DEFAULT_SETTINGS.defaultCapMinutes,
+      keepAwake: DEFAULT_SETTINGS.keepAwake,
+      stopSound: DEFAULT_SETTINGS.stopSound,
     },
     sessions: [],
     grace: null,
@@ -43,17 +46,28 @@ type LegacySettings = {
   freePassDay?: string | null
 }
 
+/** Settings shared by both migration branches; missing fields fall back to defaults. */
+function migrateBase(raw: unknown): Pick<Settings, 'graceMinutes' | 'graceEnabled' | 'freePassDay' | 'defaultCapMinutes' | 'keepAwake' | 'stopSound'> {
+  const s = (raw ?? {}) as Partial<Settings>
+  return {
+    graceMinutes: Math.max(0, Number(s.graceMinutes ?? DEFAULT_SETTINGS.graceMinutes)),
+    graceEnabled: s.graceEnabled !== false,
+    freePassDay: s.freePassDay ?? null,
+    defaultCapMinutes: Math.max(0, Math.min(600, Number(s.defaultCapMinutes ?? 0))),
+    keepAwake: s.keepAwake !== false,
+    stopSound: isSoundId(s.stopSound) ? s.stopSound : DEFAULT_SETTINGS.stopSound,
+  }
+}
+
 /** v1 stored one window plus one budget per day kind; v2 stores a list per day kind. */
 function migrateSettings(raw: unknown): Settings {
   const s = (raw ?? {}) as LegacySettings & Partial<Settings>
+  const base = migrateBase(raw)
   if (Array.isArray(s.weekday) || Array.isArray(s.weekend)) {
     return {
       weekday: normalizePeriods(s.weekday),
       weekend: normalizePeriods(s.weekend),
-      graceMinutes: Math.max(0, Number(s.graceMinutes ?? DEFAULT_SETTINGS.graceMinutes)),
-      graceEnabled: s.graceEnabled !== false,
-      freePassDay: s.freePassDay ?? null,
-      defaultCapMinutes: Math.max(0, Math.min(600, Number(s.defaultCapMinutes ?? 0))),
+      ...base,
     }
   }
   return {
@@ -73,10 +87,7 @@ function migrateSettings(raw: unknown): Settings {
         minutes: Number(s.weekendMinutes ?? 90),
       },
     ],
-    graceMinutes: Math.max(0, Number(s.graceMinutes ?? 5)),
-    graceEnabled: s.graceEnabled !== false,
-    freePassDay: s.freePassDay ?? null,
-    defaultCapMinutes: 0,
+    ...base,
   }
 }
 

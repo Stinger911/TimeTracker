@@ -286,7 +286,8 @@ h1 {
 }
 
 input[type='time'],
-input[type='number'] {
+input[type='number'],
+select {
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -302,6 +303,21 @@ label {
   gap: 6px;
   font-size: 14px;
   color: var(--muted);
+}
+
+label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  color: var(--text);
+}
+
+label.check input[type='checkbox'] {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--accent);
+  flex: none;
 }
 
 /* ---------- gate ---------- */

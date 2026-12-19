@@ -185,6 +185,12 @@ test('phase progression inside a window', () => {
   assert.equal(computeState(T(24, 7, 21), spent, s(), null).phase, 'exhausted')
 })
 
+test('new settings keep the screen awake and chime at stop by default', () => {
+  assert.equal(DEFAULT_SETTINGS.keepAwake, true)
+  assert.equal(typeof DEFAULT_SETTINGS.stopSound, 'string')
+  assert.notEqual(DEFAULT_SETTINGS.stopSound, 'none')
+})
+
 test('normalizePeriods sorts, clamps and keeps ids', () => {
   const list = normalizePeriods([
     { id: 'b', start: '17:00', end: '18:00', minutes: 400 },
